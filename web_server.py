@@ -42288,14 +42288,13 @@ def get_your_artists():
         database = get_database()
         profile_id = get_current_profile_id()
 
-        # Determine active source column — only show artists with THIS source's ID
-        active_source = 'spotify'
-        if spotify_client and spotify_client.is_spotify_authenticated():
-            active_source = 'spotify'
-        else:
-            fb = _get_metadata_fallback_source()
-            if fb:
-                active_source = fb
+        # Keep Your Artists aligned with the rest of Discover source selection.
+        active_source = _get_active_discovery_source()
+        source_aliases = {'hydrabase': 'itunes'}
+        active_source = source_aliases.get(active_source, active_source)
+        supported_sources = {'spotify', 'itunes', 'deezer', 'discogs'}
+        if active_source not in supported_sources:
+            active_source = 'itunes'
         active_col = {'spotify': 'spotify_artist_id', 'itunes': 'itunes_artist_id',
                       'deezer': 'deezer_artist_id', 'discogs': 'discogs_artist_id'}.get(active_source, 'spotify_artist_id')
 
@@ -42344,14 +42343,13 @@ def get_your_artists_all():
         source_filter = request.args.get('source', '').strip()
         sort = request.args.get('sort', 'name')
 
-        # Same active source filtering as carousel
-        active_source = 'spotify'
-        if spotify_client and spotify_client.is_spotify_authenticated():
-            active_source = 'spotify'
-        else:
-            fb = _get_metadata_fallback_source()
-            if fb:
-                active_source = fb
+        # Keep Your Artists aligned with the rest of Discover source selection.
+        active_source = _get_active_discovery_source()
+        source_aliases = {'hydrabase': 'itunes'}
+        active_source = source_aliases.get(active_source, active_source)
+        supported_sources = {'spotify', 'itunes', 'deezer', 'discogs'}
+        if active_source not in supported_sources:
+            active_source = 'itunes'
         active_col = {'spotify': 'spotify_artist_id', 'itunes': 'itunes_artist_id',
                       'deezer': 'deezer_artist_id', 'discogs': 'discogs_artist_id'}.get(active_source, 'spotify_artist_id')
 
