@@ -14162,7 +14162,18 @@ def _detect_provider(items, client):
     iTunes/Deezer IDs are purely numeric. If the results have numeric IDs,
     they came from the fallback source, not Spotify."""
     if items and str(items[0].id).isdigit():
-        return client._fallback_source
+        # Inspect the actual fallback client class rather than trusting the
+        # config string. metadata.fallback_source='spotify' is a misconfiguration
+        # that resolves to iTunes in SpotifyClient._fallback — detect the real
+        # class so callers get 'itunes' or 'deezer', never 'spotify'.
+        try:
+            from core.deezer_client import DeezerClient
+            if isinstance(client._fallback, DeezerClient):
+                return 'deezer'
+            return 'itunes'
+        except Exception:
+            fs = client._fallback_source
+            return fs if fs in ('deezer', 'itunes', 'discogs') else 'itunes'
     return 'spotify'
 
 
