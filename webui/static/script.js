@@ -75,6 +75,7 @@ let artistsPageState = {
     searchResults: [],
     selectedArtist: null,
     sourceOverride: null, // Set when navigating from an alternate search tab
+    searchSource: null, // Actual source used by the last artist search (may differ from Spotify when rate-limited)
     artistDiscography: {
         albums: [],
         singles: []
@@ -8639,9 +8640,20 @@ function initializeSearchModeToggle() {
                 name: artist.name,
                 meta: 'In Your Library',
                 badge: { text: 'Library', class: 'enh-badge-library' },
-                onClick: () => {
+                onClick: async () => {
                     console.log(`🎵 Opening library artist detail: ${artist.name} (ID: ${artist.id})`);
                     hideDropdown();
+
+                    if (_activeSearchSource && _activeSearchSource !== 'spotify') {
+                        navigateToPage('artists');
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        await selectArtistForDetail(artist, {
+                            source: _activeSearchSource,
+                            plugin: artist.external_urls?.hydrabase_plugin,
+                        });
+                        return;
+                    }
+
                     navigateToArtistDetail(artist.id, artist.name);
                 }
             })
@@ -34659,6 +34671,11 @@ async function performArtistsSearch(query) {
         const data = await response.json();
         console.log(`✅ Found ${data.results?.length || 0} artists`);
 
+        // Capture the actual source the backend used (may differ from Spotify if rate-limited)
+        const searchSource = data.provider || null;
+        artistsPageState.searchSource = searchSource;
+        console.log(`🔍 Artist search used source: ${searchSource || 'spotify'}`);
+
         // Transform the results to flatten the nested artist data
         const transformedResults = (data.results || []).map(result => {
             // Extract artist data from the nested structure
@@ -34669,7 +34686,8 @@ async function performArtistsSearch(query) {
                 image_url: artist.image_url,
                 genres: artist.genres,
                 popularity: artist.popularity,
-                confidence: result.confidence || 0
+                confidence: result.confidence || 0,
+                source: searchSource,
             };
         });
 
@@ -34743,7 +34761,10 @@ function displayArtistsResults(query, results) {
 
     // Add event listeners to cards
     container.querySelectorAll('.artist-card').forEach((card, index) => {
-        card.addEventListener('click', () => selectArtistForDetail(results[index]));
+        card.addEventListener('click', () => {
+            const src = results[index].source || artistsPageState.searchSource || null;
+            selectArtistForDetail(results[index], { source: src });
+        });
 
         // Extract colors from artist image for dynamic glow
         const artist = results[index];
@@ -34760,9 +34781,9 @@ function displayArtistsResults(query, results) {
     // Lazy load missing artist images
     console.log('🖼️ Starting lazy load for artist images on Artists page...');
     if (typeof lazyLoadArtistImages === 'function') {
-        lazyLoadArtistImages(container);
+        lazyLoadArtistImages(container, artistsPageState.searchSource);
     } else if (typeof window.lazyLoadArtistImages === 'function') {
-        window.lazyLoadArtistImages(container);
+        window.lazyLoadArtistImages(container, artistsPageState.searchSource);
     } else {
         console.error('❌ lazyLoadArtistImages function not found!');
     }
@@ -34780,11 +34801,13 @@ function displayArtistsResults(query, results) {
  * Lazy load artist images for cards that don't have images yet.
  * Fetches images asynchronously so search results appear immediately.
  */
-async function lazyLoadArtistImages(container) {
+async function lazyLoadArtistImages(container, source) {
     if (!container) {
         console.error('❌ lazyLoadArtistImages: container is null');
         return;
     }
+    // Fall back to page-level source if caller didn't supply one
+    if (!source) source = artistsPageState.searchSource || null;
 
     // Find all cards that need images
     const cardsNeedingImages = container.querySelectorAll('[data-needs-image="true"]');
@@ -34812,7 +34835,10 @@ async function lazyLoadArtistImages(container) {
 
             try {
                 console.log(`🔄 Fetching image for artist ${artistId}...`);
-                const response = await fetch(`/api/artist/${artistId}/image`);
+                const imgUrl = (source && source !== 'spotify')
+                    ? `/api/artist/${artistId}/image?source=${source}`
+                    : `/api/artist/${artistId}/image`;
+                const response = await fetch(imgUrl);
                 const data = await response.json();
 
                 console.log(`📥 Got response for ${artistId}:`, data);
@@ -34998,6 +35024,10 @@ async function loadArtistDiscography(artistId, artistName = null, sourceOverride
             albums: data.albums || [],
             singles: data.singles || []
         };
+
+        // The backend may fall back to a different source than the requested one.
+        // Keep album-track requests aligned with the actual discography source.
+        artistsPageState.sourceOverride = data.source || artistsPageState.sourceOverride;
 
         // Update selected artist with full details from backend (includes MusicBrainz ID)
         if (data.artist) {
@@ -42698,6 +42728,8 @@ let artistDetailPageState = {
     isInitialized: false,
     currentArtistId: null,
     currentArtistName: null,
+    sourceOverride: null,
+    pluginOverride: null,
     enhancedView: false,
     enhancedData: null,
     expandedAlbums: new Set(),
@@ -42730,6 +42762,8 @@ function navigateToArtistDetail(artistId, artistName) {
     // Store current artist info and reset enhanced view state
     artistDetailPageState.currentArtistId = artistId;
     artistDetailPageState.currentArtistName = artistName;
+    artistDetailPageState.sourceOverride = null;
+    artistDetailPageState.pluginOverride = null;
     artistDetailPageState.enhancedData = null;
     artistDetailPageState.expandedAlbums = new Set();
     artistDetailPageState.selectedTracks = new Set();
@@ -42821,17 +42855,15 @@ async function loadArtistDetailData(artistId, artistName) {
     // Don't update header until data loads to avoid showing stale data
 
     try {
-        // Call API to get artist discography data
-        const response = await fetch(`/api/artist-detail/${artistId}`);
+        // Fetch metadata without triggering the older Spotify-first discography merge path.
+        const response = await fetch(`/api/artist-detail/${artistId}?metadata_only=1`);
+        let data = null;
 
-        if (!response.ok) {
-            throw new Error(`Failed to load artist data: ${response.statusText}`);
-        }
-
-        const data = await response.json();
-
-        if (!data.success) {
-            throw new Error(data.error || 'Failed to load artist data');
+        if (response.ok) {
+            data = await response.json();
+            if (!data.success) {
+                data = null;
+            }
         }
 
         console.log(`✅ Loaded artist detail data:`, data);
@@ -42844,25 +42876,38 @@ async function loadArtistDetailData(artistId, artistName) {
         console.log(`🎨 Main content visibility:`, document.getElementById('artist-detail-main'));
         console.log(`🎨 Albums section:`, document.getElementById('albums-section'));
 
-        // Populate the page with data (which updates the hero section and sets textContent)
-        populateArtistDetailPage(data);
+        // Populate the page with metadata if available, otherwise keep a minimal shell.
+        if (data && data.artist) {
+            populateArtistDetailPage(data);
+        } else {
+            console.warn(`Artist metadata unavailable for ${artistName} (${artistId}), continuing with source-aware discography only.`);
+            updateArtistDetailPageHeader(artistName || 'Unknown Artist');
+        }
 
-        // Update header with artist name and MusicBrainz link LAST to avoid overwrite
-        updateArtistDetailPageHeaderWithData(data.artist);
-
-        // Render per-artist enrichment coverage
-        renderArtistEnrichmentCoverage(data.enrichment_coverage);
-
-        // Start streaming ownership checks if we have Spotify discography with checking state
-        if (data.discography && data.discography.albums) {
-            const hasChecking = [...(data.discography.albums || []), ...(data.discography.eps || []), ...(data.discography.singles || [])]
-                .some(r => r.owned === null);
-            if (hasChecking) {
-                // Store discography for stream updates
-                artistDetailPageState.currentDiscography = data.discography;
-                checkLibraryCompletion(data.artist.name, data.discography);
+        // Infer the best source hint from the artist metadata so the follow-up
+        // discography request does not default back into Spotify-first lookup.
+        if (data && data.artist) {
+            if (String(data.artist.deezer_id || '') === String(artistId)) {
+                artistDetailPageState.sourceOverride = 'deezer';
+            } else if (String(data.artist.itunes_artist_id || '') === String(artistId)) {
+                artistDetailPageState.sourceOverride = 'itunes';
+            } else if (String(data.artist.discogs_id || '') === String(artistId)) {
+                artistDetailPageState.sourceOverride = 'discogs';
+            } else if (String(data.artist.spotify_artist_id || '') === String(artistId)) {
+                artistDetailPageState.sourceOverride = 'spotify';
             }
         }
+
+        // Update header with artist name and MusicBrainz link LAST to avoid overwrite
+        if (data && data.artist) {
+            updateArtistDetailPageHeaderWithData(data.artist);
+        }
+
+        // Render per-artist enrichment coverage
+        renderArtistEnrichmentCoverage(data?.enrichment_coverage);
+
+        // Load the actual source-aware discography as a second request.
+        await loadArtistDiscography(artistId, artistName, artistDetailPageState.sourceOverride, artistDetailPageState.pluginOverride);
 
         // Check if artist has tracks eligible for quality enhancement
         checkArtistEnhanceEligibility(artistId);
@@ -44280,7 +44325,12 @@ async function startDiscographyDownload() {
         const response = await fetch(`/api/artist/${artist.id}/download-discography`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ album_ids: albumIds, artist_name: artist.name })
+            body: JSON.stringify({
+                album_ids: albumIds,
+                artist_name: artist.name,
+                source: artistsPageState.sourceOverride || artistDetailPageState.sourceOverride || '',
+                plugin: artistsPageState.pluginOverride || artistDetailPageState.pluginOverride || ''
+            })
         });
 
         const reader = response.body.getReader();
