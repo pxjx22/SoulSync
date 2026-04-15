@@ -53901,7 +53901,7 @@ async function loadDiscoverWeekly() {
 
         playlistContainer.innerHTML = '<div class="discover-loading"><div class="loading-spinner"></div><p>Curating your discovery playlist...</p></div>';
 
-        const response = await fetch('/api/discover/weekly');
+        const response = await fetch('/api/discover/discovery-weekly');
         if (!response.ok) {
             throw new Error('Failed to fetch discovery weekly');
         }
