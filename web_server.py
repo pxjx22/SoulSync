@@ -14291,7 +14291,21 @@ def _detect_provider(items, client):
     iTunes/Deezer IDs are purely numeric. If the results have numeric IDs,
     they came from the fallback source, not Spotify."""
     if items and str(items[0].id).isdigit():
-        return client._fallback_source
+        # Resolve the actual fallback client type rather than trusting the config string.
+        # metadata.fallback_source = 'spotify' is a misconfiguration that falls through
+        # to iTunes in SpotifyClient._fallback — detect the real class instead.
+        try:
+            from core.deezer_client import DeezerClient
+            from core.discogs_client import DiscogsClient
+            fallback = client._fallback
+            if isinstance(fallback, DeezerClient):
+                return 'deezer'
+            if isinstance(fallback, DiscogsClient):
+                return 'discogs'
+            return 'itunes'
+        except Exception:
+            fs = client._fallback_source
+            return fs if fs in ('deezer', 'itunes', 'discogs') else 'itunes'
     return 'spotify'
 
 
@@ -42831,13 +42845,12 @@ def get_your_artists():
         profile_id = get_current_profile_id()
 
         # Determine active source column — only show artists with THIS source's ID
-        active_source = 'spotify'
-        if spotify_client and spotify_client.is_spotify_authenticated():
-            active_source = 'spotify'
-        else:
-            fb = _get_metadata_fallback_source()
-            if fb:
-                active_source = fb
+        active_source = _get_active_discovery_source()
+        source_aliases = {'hydrabase': 'itunes'}
+        active_source = source_aliases.get(active_source, active_source)
+        supported_sources = {'spotify', 'itunes', 'deezer', 'discogs'}
+        if active_source not in supported_sources:
+            active_source = 'itunes'
         active_col = {'spotify': 'spotify_artist_id', 'itunes': 'itunes_artist_id',
                       'deezer': 'deezer_artist_id', 'discogs': 'discogs_artist_id'}.get(active_source, 'spotify_artist_id')
 
@@ -42887,13 +42900,12 @@ def get_your_artists_all():
         sort = request.args.get('sort', 'name')
 
         # Same active source filtering as carousel
-        active_source = 'spotify'
-        if spotify_client and spotify_client.is_spotify_authenticated():
-            active_source = 'spotify'
-        else:
-            fb = _get_metadata_fallback_source()
-            if fb:
-                active_source = fb
+        active_source = _get_active_discovery_source()
+        source_aliases = {'hydrabase': 'itunes'}
+        active_source = source_aliases.get(active_source, active_source)
+        supported_sources = {'spotify', 'itunes', 'deezer', 'discogs'}
+        if active_source not in supported_sources:
+            active_source = 'itunes'
         active_col = {'spotify': 'spotify_artist_id', 'itunes': 'itunes_artist_id',
                       'deezer': 'deezer_artist_id', 'discogs': 'discogs_artist_id'}.get(active_source, 'spotify_artist_id')
 

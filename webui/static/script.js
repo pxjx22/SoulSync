@@ -89,7 +89,8 @@ let artistsPageState = {
         colors: {}, // Cache extracted colors by image URL
         completionData: {} // Cache completion data by artist ID
     },
-    isInitialized: false // Track if the page has been initialized
+    isInitialized: false, // Track if the page has been initialized
+    searchSource: null, // Actual source used by the last artist search (may differ from Spotify when rate-limited)
 };
 
 // --- Artist Downloads Management State ---
@@ -35090,7 +35091,9 @@ async function performArtistsSearch(query) {
     // Check cache first
     if (artistsPageState.cache.searches[query]) {
         console.log('📦 Using cached search results');
-        displayArtistsResults(query, artistsPageState.cache.searches[query]);
+        const cached = artistsPageState.cache.searches[query];
+        artistsPageState.searchSource = cached[0]?.source || null;
+        displayArtistsResults(query, cached);
         return;
     }
 
@@ -35125,6 +35128,11 @@ async function performArtistsSearch(query) {
         const data = await response.json();
         console.log(`✅ Found ${data.results?.length || 0} artists`);
 
+        // Capture the actual source the backend used (may differ from Spotify if rate-limited)
+        const searchSource = data.provider || null;
+        artistsPageState.searchSource = searchSource;
+        console.log(`🔍 Artist search used source: ${searchSource || 'spotify'}`);
+
         // Transform the results to flatten the nested artist data
         const transformedResults = (data.results || []).map(result => {
             // Extract artist data from the nested structure
@@ -35135,7 +35143,8 @@ async function performArtistsSearch(query) {
                 image_url: artist.image_url,
                 genres: artist.genres,
                 popularity: artist.popularity,
-                confidence: result.confidence || 0
+                confidence: result.confidence || 0,
+                source: searchSource,
             };
         });
 
@@ -35209,7 +35218,10 @@ function displayArtistsResults(query, results) {
 
     // Add event listeners to cards
     container.querySelectorAll('.artist-card').forEach((card, index) => {
-        card.addEventListener('click', () => selectArtistForDetail(results[index]));
+        card.addEventListener('click', () => {
+            const src = results[index].source || artistsPageState.searchSource || null;
+            selectArtistForDetail(results[index], { source: src });
+        });
 
         // Extract colors from artist image for dynamic glow
         const artist = results[index];
@@ -35226,9 +35238,9 @@ function displayArtistsResults(query, results) {
     // Lazy load missing artist images
     console.log('🖼️ Starting lazy load for artist images on Artists page...');
     if (typeof lazyLoadArtistImages === 'function') {
-        lazyLoadArtistImages(container);
+        lazyLoadArtistImages(container, artistsPageState.searchSource);
     } else if (typeof window.lazyLoadArtistImages === 'function') {
-        window.lazyLoadArtistImages(container);
+        window.lazyLoadArtistImages(container, artistsPageState.searchSource);
     } else {
         console.error('❌ lazyLoadArtistImages function not found!');
     }
@@ -35246,11 +35258,13 @@ function displayArtistsResults(query, results) {
  * Lazy load artist images for cards that don't have images yet.
  * Fetches images asynchronously so search results appear immediately.
  */
-async function lazyLoadArtistImages(container) {
+async function lazyLoadArtistImages(container, source) {
     if (!container) {
         console.error('❌ lazyLoadArtistImages: container is null');
         return;
     }
+    // Fall back to page-level source if caller didn't supply one
+    if (!source) source = artistsPageState.searchSource || null;
 
     // Find all cards that need images
     const cardsNeedingImages = container.querySelectorAll('[data-needs-image="true"]');
@@ -35278,7 +35292,10 @@ async function lazyLoadArtistImages(container) {
 
             try {
                 console.log(`🔄 Fetching image for artist ${artistId}...`);
-                const response = await fetch(`/api/artist/${artistId}/image`);
+                const imgUrl = (source && source !== 'spotify')
+                    ? `/api/artist/${artistId}/image?source=${source}`
+                    : `/api/artist/${artistId}/image`;
+                const response = await fetch(imgUrl);
                 const data = await response.json();
 
                 console.log(`📥 Got response for ${artistId}:`, data);
@@ -43864,7 +43881,9 @@ let artistDetailPageState = {
     expandedAlbums: new Set(),
     selectedTracks: new Set(),
     editingCell: null,
-    enhancedTrackSort: {}
+    enhancedTrackSort: {},
+    sourceOverride: null,
+    pluginOverride: null,
 };
 
 // Discography filter state
